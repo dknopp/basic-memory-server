@@ -1,0 +1,114 @@
+"""The step model: check what is there, change it only when needed, then check again."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol
+
+
+class State(Enum):
+    """Outcome of a step's check."""
+
+    OK = "ok"
+    CHANGE = "change"  # install mode will change something
+    WARN = "warn"  # works, but worth knowing
+    FAIL = "fail"  # cannot continue
+    SKIP = "skip"  # check mode: depends on changes not yet applied
+
+
+@dataclass(frozen=True)
+class Status:
+    """A step's state and a one-line explanation."""
+
+    state: State
+    detail: str
+
+    @classmethod
+    def ok(cls, detail: str) -> Status:
+        """Already in place."""
+        return cls(State.OK, detail)
+
+    @classmethod
+    def change(cls, detail: str) -> Status:
+        """Needs a change; `detail` says what apply() will do."""
+        return cls(State.CHANGE, detail)
+
+    @classmethod
+    def warn(cls, detail: str) -> Status:
+        """Works, with a caveat."""
+        return cls(State.WARN, detail)
+
+    @classmethod
+    def fail(cls, detail: str) -> Status:
+        """Cannot continue."""
+        return cls(State.FAIL, detail)
+
+
+class Step(Protocol):
+    """One part of the setup.
+
+    A step whose class sets `needs_running_server = True` is skipped in check mode once an earlier
+    step has a pending change, because its result would describe the old setup.
+    """
+
+    name: str
+
+    def check(self) -> Status:
+        """Report the current state without changing anything."""
+
+    def apply(self) -> None:
+        """Make the change check() described; raise StepError if it fails."""
+
+
+class StepError(Exception):
+    """apply() could not make its change; the message is shown to the user."""
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """What happened to one step."""
+
+    name: str
+    status: Status
+    changed: bool = False
+
+
+Reporter = Callable[[StepResult], None]
+
+
+def run_steps(steps: Sequence[Step], apply_changes: bool, report: Reporter) -> list[StepResult]:
+    """Check each step and, when `apply_changes`, apply and re-check those that need a change.
+
+    Stops at the first step that fails, because later steps depend on earlier ones.
+    """
+    results: list[StepResult] = []
+    pending = False
+    for step in steps:
+        if pending and getattr(step, "needs_running_server", False):
+            result = StepResult(step.name, Status(State.SKIP, "checked once the changes above are applied"))
+            results.append(result)
+            report(result)
+            continue
+        result = _run_step(step, apply_changes)
+        pending = pending or result.status.state is State.CHANGE
+        results.append(result)
+        report(result)
+        if result.status.state is State.FAIL:
+            break
+    return results
+
+
+def _run_step(step: Step, apply_changes: bool) -> StepResult:
+    status = step.check()
+    if status.state is not State.CHANGE or not apply_changes:
+        return StepResult(step.name, status)
+    try:
+        step.apply()
+    except StepError as error:
+        return StepResult(step.name, Status.fail(str(error)))
+    after = step.check()
+    if after.state is State.CHANGE:
+        return StepResult(step.name, Status.fail(f"still needs a change after applying it: {after.detail}"))
+    return StepResult(step.name, after, changed=True)

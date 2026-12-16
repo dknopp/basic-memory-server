@@ -1,0 +1,93 @@
+"""The minimal MCP client, against a local HTTP server that speaks streamable HTTP."""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from bm_server.mcp_client import McpError, McpSession, endpoint_answers, parse_response, timed_search
+
+
+def test_parse_plain_json():
+    assert parse_response('{"jsonrpc":"2.0","id":1,"result":{"x":1}}', "application/json")["result"] == {"x": 1}
+
+
+def test_parse_event_stream_skips_notifications():
+    body = 'event: message\ndata: {"jsonrpc":"2.0","method":"log"}\n\nevent: message\ndata: {"id":1,"result":{}}\n'
+    assert parse_response(body, "text/event-stream") == {"id": 1, "result": {}}
+
+
+def test_parse_event_stream_without_response():
+    with pytest.raises(McpError):
+        parse_response("event: ping\n", "text/event-stream")
+
+
+class FakeMcpHandler(BaseHTTPRequestHandler):
+    """Answers initialize and tools/call as Basic Memory does, over SSE."""
+
+    tool_error = False
+
+    def do_GET(self):  # noqa: N802  # pylint: disable=invalid-name
+        """Like the real server: a bare GET is a bad request."""
+        self.send_response(400)
+        self.end_headers()
+
+    def do_POST(self):  # noqa: N802  # pylint: disable=invalid-name
+        """Answer one JSON-RPC message."""
+        message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "id" not in message:
+            self.send_response(202)
+            self.end_headers()
+            return
+        if message["method"] == "tools/call":
+            assert self.headers["mcp-session-id"] == "s1"
+            result = {"content": [{"type": "text", "text": "boom"}], "isError": self.tool_error}
+        else:
+            result = {"protocolVersion": "2025-06-18"}
+        body = f"event: message\ndata: {json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result})}\n\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("mcp-session-id", "s1")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args):  # pylint: disable=arguments-differ
+        """Keep test output quiet."""
+        del args
+
+
+@pytest.fixture
+def server_url():
+    server = HTTPServer(("127.0.0.1", 0), FakeMcpHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}/mcp"
+    server.shutdown()
+    FakeMcpHandler.tool_error = False
+
+
+def test_endpoint_answers(server_url):
+    assert endpoint_answers(server_url)
+    assert not endpoint_answers("http://127.0.0.1:9/mcp", timeout=0.5)
+
+
+def test_timed_search(server_url):
+    first_ms, second_ms = timed_search(server_url, "main")
+    assert first_ms >= 0
+    assert second_ms >= 0
+
+
+def test_tool_error_raises(server_url):
+    FakeMcpHandler.tool_error = True
+    session = McpSession(server_url)
+    session.initialize()
+    with pytest.raises(McpError, match="boom"):
+        session.call_tool("bm_search", {})
+
+
+def test_unreachable_server_raises():
+    with pytest.raises(McpError):
+        McpSession("http://127.0.0.1:9/mcp", timeout=0.5).initialize()

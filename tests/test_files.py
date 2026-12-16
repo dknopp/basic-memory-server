@@ -1,0 +1,112 @@
+"""File steps: notes folder, .env password, compose.yml, container Claude settings."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from bm_server.files import (
+    ComposeFile,
+    ContainerClaudeSettings,
+    EnvFile,
+    NotesDir,
+    read_env_file,
+    render_compose,
+)
+from bm_server.steps import State
+
+MIN_PASSWORD_LENGTH = 24
+
+
+def test_render_compose_fills_every_placeholder(settings):
+    rendered = render_compose(settings)
+    assert "@" + "NOTES_DIR" not in rendered
+    assert not any(line for line in rendered.splitlines() if "@" in line and "@127.0.0.1" not in line)
+    assert f"{settings.notes_dir.as_posix()}:/app/data/basic-memory:rw" in rendered
+    assert f"{(settings.claude_dir / 'projects').as_posix()}:/claude/projects:ro" in rendered
+    assert f"{settings.container_settings_file.as_posix()}:/home/appuser/.claude/settings.json:ro" in rendered
+    assert '"--port", "8770"' in rendered
+    assert "pg_isready -p 5433" in rendered
+    assert "basic-memory:1.1.0" in rendered
+    assert "${POSTGRES_PASSWORD}" in rendered
+
+
+def test_render_compose_uses_custom_ports_and_tag(settings):
+    rendered = render_compose(replace(settings, mcp_port=9000, pg_port=6000, image_tag="9.9.9", project="work"))
+    assert '"--port", "9000"' in rendered
+    assert "127.0.0.1:6000/basic_memory" in rendered
+    assert "basic-memory:9.9.9" in rendered
+    assert "BASIC_MEMORY_DEFAULT_PROJECT: work" in rendered
+
+
+def test_notes_dir_is_created(settings):
+    step = NotesDir(settings)
+    assert step.check().state is State.CHANGE
+    step.apply()
+    assert step.check().state is State.OK
+
+
+def test_notes_dir_that_is_a_file_fails(settings):
+    settings.notes_dir.write_text("", encoding="utf-8")
+    assert NotesDir(settings).check().state is State.FAIL
+
+
+def test_env_file_generates_a_password(settings):
+    step = EnvFile(settings)
+    assert step.check().state is State.CHANGE
+    step.apply()
+    password = read_env_file(settings.env_file)["POSTGRES_PASSWORD"]
+    assert len(password) >= MIN_PASSWORD_LENGTH
+    assert step.check().state is State.OK
+
+
+def test_env_file_keeps_other_lines_and_an_existing_password(settings):
+    settings.env_file.write_text("OTHER=1", encoding="utf-8")
+    EnvFile(settings).apply()
+    values = read_env_file(settings.env_file)
+    assert values["OTHER"] == "1"
+    first = values["POSTGRES_PASSWORD"]
+    assert EnvFile(settings).check().state is State.OK
+    assert read_env_file(settings.env_file)["POSTGRES_PASSWORD"] == first
+
+
+def test_read_env_file_ignores_comments_and_quotes(tmp_path: Path):
+    path = tmp_path / ".env"
+    path.write_text("# comment\n\nKEY='value'\nBROKEN\n", encoding="utf-8")
+    assert read_env_file(path) == {"KEY": "value"}
+
+
+def test_compose_file_written_then_up_to_date(settings):
+    step = ComposeFile(settings)
+    assert step.check().state is State.CHANGE
+    step.apply()
+    assert step.check().state is State.OK
+    assert not settings.compose_file.with_name("compose.yml.bak").exists()
+
+
+def test_compose_file_edit_is_backed_up(settings):
+    settings.compose_file.write_text("hand edited\n", encoding="utf-8")
+    step = ComposeFile(settings)
+    assert step.check().state is State.CHANGE
+    step.apply()
+    assert settings.compose_file.with_name("compose.yml.bak").read_text(encoding="utf-8") == "hand edited\n"
+    assert step.check().state is State.OK
+
+
+def test_container_claude_settings(settings):
+    step = ContainerClaudeSettings(settings)
+    assert step.check().state is State.CHANGE
+    step.apply()
+    assert json.loads(settings.container_settings_file.read_text(encoding="utf-8")) == {
+        "basicMemory": {"primaryProject": "main"}
+    }
+    assert step.check().state is State.OK
+
+
+def test_container_claude_settings_invalid_json_is_rewritten(settings):
+    settings.container_settings_file.write_text("{not json", encoding="utf-8")
+    step = ContainerClaudeSettings(settings)
+    assert step.check().state is State.CHANGE
+    step.apply()
+    assert step.check().state is State.OK
