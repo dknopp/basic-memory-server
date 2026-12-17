@@ -1,0 +1,64 @@
+# Basic Memory as a shared MCP server (streamable HTTP) on Postgres + pgvector.
+#
+#   MCP endpoint:  http://127.0.0.1:@MCP_PORT@/mcp
+#   Postgres:      127.0.0.1:@PG_PORT@ (db/user basic_memory, password in .env)
+#   Notes:         @NOTES_DIR_DISPLAY@, mounted at /app/data/basic-memory
+#
+# Published ports on purpose (macOS): the Podman machine is a VM whose own localhost
+# never reaches the Mac, so host networking would leave the server unreachable. Ports
+# published on 127.0.0.1 are forwarded to the Mac's localhost (not to the network).
+# The two containers talk over the compose network, by service name.
+#
+# Start/stop:  podman compose up -d   /   podman compose down
+services:
+  postgres:
+    image: docker.io/pgvector/pgvector:pg17
+    container_name: basic-memory-postgres
+    environment:
+      POSTGRES_DB: basic_memory
+      POSTGRES_USER: basic_memory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:@PG_PORT@:5432"
+    volumes:
+      - basic_memory_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U basic_memory -d basic_memory"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  basic-memory:
+    image: ghcr.io/basicmachines-co/basic-memory:@IMAGE_TAG@
+    container_name: basic-memory
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # 0.0.0.0 inside the container's own network namespace; only the published
+    # 127.0.0.1 port below reaches it from the host.
+    command: ["basic-memory", "mcp", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "@MCP_PORT@"]
+    ports:
+      - "127.0.0.1:@MCP_PORT@:@MCP_PORT@"
+    environment:
+      BASIC_MEMORY_DATABASE_BACKEND: postgres
+      BASIC_MEMORY_DATABASE_URL: postgresql+asyncpg://basic_memory:${POSTGRES_PASSWORD}@postgres:5432/basic_memory
+      BASIC_MEMORY_DEFAULT_PROJECT: @PROJECT@
+      BASIC_MEMORY_NO_PROMOS: "1"
+      BASIC_MEMORY_LOG_LEVEL: INFO
+      # File events don't cross the VM's shared-folder mount reliably; poll instead.
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - @NOTES_DIR@:/app/data/basic-memory:rw
+      # config, logs and the fastembed model cache survive container rebuilds
+      - basic_memory_home:/home/appuser/.basic-memory
+      # Settings for the Basic Memory plugin's hooks, which run in here via BM_BIN.
+      - @CONTAINER_SETTINGS@:/home/appuser/.claude/settings.json:ro
+      # Claude Code transcripts, read-only, for the PreCompact checkpoint hook.
+      # bm_bridge.py rewrites the hook's transcript_path to this mount.
+      - @CLAUDE_PROJECTS_DIR@:/claude/projects:ro
+    restart: always
+
+volumes:
+  basic_memory_pg:
+  basic_memory_home:

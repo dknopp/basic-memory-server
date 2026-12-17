@@ -28,6 +28,10 @@ class CommandResult:
         """Stdout and stderr together, trimmed, for error messages."""
         return "\n".join(part.strip() for part in (self.stdout, self.stderr) if part.strip())
 
+    def summary(self, lines: int = 8) -> str:
+        """The last few lines of output, for error messages."""
+        return "\n".join(self.output().splitlines()[-lines:])
+
 
 class Runner(Protocol):
     """Runs a command and returns its result; never raises for a missing program."""

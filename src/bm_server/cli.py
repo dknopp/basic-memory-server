@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -17,7 +18,10 @@ from bm_server.config import (
     default_claude_dir,
 )
 from bm_server.files import ComposeFile, ContainerClaudeSettings, EnvFile, NotesDir
-from bm_server.podman import Containers, MachineMemory, MachineRunning, PodmanInstalled, RestartService, ServerReady
+from bm_server.launch_agent import LoginAgent
+from bm_server.machine_steps import MachineMemory, MachineRunning, RestartService, SharedFolders
+from bm_server.platforms import NetworkMode, PlatformProfile, profile_for
+from bm_server.podman import Containers, PodmanInstalled, ServerReady
 from bm_server.runner import Runner, SubprocessRunner
 from bm_server.steps import State, Step, StepResult, run_steps
 
@@ -28,7 +32,7 @@ EXIT_FAILED = 2
 LABELS = {State.OK: " ok ", State.CHANGE: "todo", State.WARN: "warn", State.FAIL: "FAIL", State.SKIP: "skip"}
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None, profile: PlatformProfile) -> argparse.Namespace:
     """Read the command line."""
     parser = argparse.ArgumentParser(
         prog="bm-server",
@@ -45,6 +49,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--machine-memory", type=int, metavar="MIB", help="set the Podman machine's memory (restarts it)"
     )
+    parser.add_argument(
+        "--network",
+        choices=[mode.option for mode in NetworkMode],
+        default=profile.default_network.option,
+        help="host: containers use the (VM's) host network; published: ports published on 127.0.0.1 "
+        f"(default here: {profile.default_network.option})",
+    )
     parser.add_argument("--skip-claude", action="store_true", help="leave Claude Code's configuration alone")
     return parser.parse_args(argv)
 
@@ -60,24 +71,30 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         pg_port=args.pg_port,
         image_tag=args.image_tag,
         machine_memory_mib=args.machine_memory,
+        network=NetworkMode.from_option(args.network),
     )
 
 
-def build_steps(settings: Settings, runner: Runner, platform: str, skip_claude: bool) -> list[Step]:
-    """The steps in dependency order."""
-    uses_machine = platform in {"win32", "darwin"}
-    steps: list[Step] = [PodmanInstalled(runner, platform)]
-    if uses_machine:
-        steps += [MachineRunning(runner), MachineMemory(runner, settings)]
+def build_steps(
+    settings: Settings, runner: Runner, profile: PlatformProfile, skip_claude: bool, user_id: int = 0
+) -> list[Step]:
+    """The steps in dependency order, for this platform."""
+    steps: list[Step] = [PodmanInstalled(runner)]
+    if profile.uses_machine:
+        steps += [MachineRunning(runner, settings), MachineMemory(runner, settings)]
+    steps.append(NotesDir(settings))
+    if profile.checks_shared_folders:
+        steps.append(SharedFolders(runner, settings))
     steps += [
-        NotesDir(settings),
         EnvFile(settings),
         ComposeFile(settings),
         ContainerClaudeSettings(settings),
         Containers(runner, settings),
         ServerReady(runner, settings),
-        RestartService(runner, uses_machine),
+        RestartService(runner, profile),
     ]
+    if profile.needs_login_agent:
+        steps.append(LoginAgent(runner, settings, user_id))
     if not skip_claude:
         steps += [McpRegistration(runner, settings), BmBinSetting(settings)]
     steps.append(SearchWorks(settings))
@@ -110,9 +127,12 @@ def summarize(results: list[StepResult], check_only: bool) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the installer."""
-    args = parse_args(argv)
+    profile = profile_for(sys.platform)
+    args = parse_args(argv, profile)
     settings = settings_from_args(args)
-    steps = build_steps(settings, SubprocessRunner(), sys.platform, args.skip_claude)
-    print(f"bm-server {'check' if args.check else 'install'}: files in {settings.root}\n")
+    user_id = os.getuid() if hasattr(os, "getuid") else 0
+    steps = build_steps(settings, SubprocessRunner(), profile, args.skip_claude, user_id)
+    mode = "check" if args.check else "install"
+    print(f"bm-server {mode} ({profile.system.value}, {settings.network.option} network): files in {settings.root}\n")
     results = run_steps(steps, apply_changes=not args.check, report=print_result)
     return summarize(results, args.check)

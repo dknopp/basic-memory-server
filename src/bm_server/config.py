@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from bm_server.platforms import NetworkMode
+
 # Folder holding pyproject.toml, bm_bridge.py and the generated files.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -39,6 +41,8 @@ class Settings:
     pg_port: int = DEFAULT_PG_PORT
     image_tag: str = DEFAULT_IMAGE_TAG
     machine_memory_mib: int | None = None
+    network: NetworkMode = NetworkMode.HOST
+    launch_agents_dir: Path = Path.home() / "Library" / "LaunchAgents"
     ready_timeout_seconds: float = 180.0
 
     @property

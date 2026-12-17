@@ -39,7 +39,7 @@ def read_env_file(path: Path) -> dict[str, str]:
 
 def render_compose(settings: Settings) -> str:
     """Fill the compose template with this machine's paths and ports."""
-    template = resources.files("bm_server").joinpath("templates/compose.yml").read_text(encoding="utf-8")
+    template = resources.files("bm_server").joinpath("templates", settings.network.value).read_text(encoding="utf-8")
     replacements = {
         "@NOTES_DIR_DISPLAY@": str(settings.notes_dir),
         "@NOTES_DIR@": settings.notes_dir.as_posix(),

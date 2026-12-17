@@ -1,0 +1,64 @@
+# Basic Memory as a shared MCP server (streamable HTTP) on Postgres + pgvector.
+#
+#   MCP endpoint:  http://127.0.0.1:@MCP_PORT@/mcp
+#   Postgres:      127.0.0.1:@PG_PORT@ (db/user basic_memory, password in .env)
+#   Notes:         @NOTES_DIR_DISPLAY@, mounted at /app/data/basic-memory
+#
+# Host networking on purpose: Podman's rootful WSL machine publishes ports with
+# firewall rules, not a listening socket, so WSL's localhost forwarding never sees
+# them. Services listening directly in the VM are forwarded to Windows localhost
+# (not to the network).
+#
+# Start/stop:  podman compose up -d   /   podman compose down
+services:
+  postgres:
+    image: docker.io/pgvector/pgvector:pg17
+    container_name: basic-memory-postgres
+    network_mode: host
+    command: ["postgres", "-c", "port=@PG_PORT@"]
+    environment:
+      POSTGRES_DB: basic_memory
+      POSTGRES_USER: basic_memory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGPORT: "@PG_PORT@"
+    volumes:
+      - basic_memory_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -p @PG_PORT@ -U basic_memory -d basic_memory"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  basic-memory:
+    image: ghcr.io/basicmachines-co/basic-memory:@IMAGE_TAG@
+    container_name: basic-memory
+    network_mode: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["basic-memory", "mcp", "--transport", "streamable-http", "--host", "127.0.0.1", "--port", "@MCP_PORT@"]
+    environment:
+      BASIC_MEMORY_DATABASE_BACKEND: postgres
+      BASIC_MEMORY_DATABASE_URL: postgresql+asyncpg://basic_memory:${POSTGRES_PASSWORD}@127.0.0.1:@PG_PORT@/basic_memory
+      BASIC_MEMORY_DEFAULT_PROJECT: @PROJECT@
+      BASIC_MEMORY_NO_PROMOS: "1"
+      BASIC_MEMORY_LOG_LEVEL: INFO
+      # Edits made on Windows don't raise inotify events through the C:\ mount; poll instead.
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - @NOTES_DIR@:/app/data/basic-memory:rw
+      # config, logs and the fastembed model cache survive container rebuilds
+      - basic_memory_home:/home/appuser/.basic-memory
+      # Settings for the Basic Memory plugin's hooks, which run in here via BM_BIN.
+      # Pins primaryProject outside Claude Code's own settings.json, whose validator
+      # rejects the basicMemory block.
+      - @CONTAINER_SETTINGS@:/home/appuser/.claude/settings.json:ro
+      # Claude Code transcripts, read-only, for the PreCompact checkpoint hook.
+      # bm_bridge.py rewrites the hook's Windows transcript_path to this mount.
+      - @CLAUDE_PROJECTS_DIR@:/claude/projects:ro
+    restart: always
+
+volumes:
+  basic_memory_pg:
+  basic_memory_home:

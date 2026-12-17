@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
+from bm_server.config import Settings
 from bm_server.files import (
     ComposeFile,
     ContainerClaudeSettings,
@@ -14,6 +18,7 @@ from bm_server.files import (
     read_env_file,
     render_compose,
 )
+from bm_server.platforms import NetworkMode
 from bm_server.steps import State
 
 MIN_PASSWORD_LENGTH = 24
@@ -110,3 +115,40 @@ def test_container_claude_settings_invalid_json_is_rewritten(settings):
     assert step.check().state is State.CHANGE
     step.apply()
     assert step.check().state is State.OK
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the golden file uses Windows paths")
+def test_host_render_matches_the_windows_golden_file():
+    windows = Settings(
+        root=Path("C:/Users/someone/projects/basic-memory-server"),
+        notes_dir=Path("C:/Users/someone/basic-memory"),
+        claude_dir=Path("C:/Users/someone/.claude"),
+    )
+    expected = (FIXTURES / "compose.host.windows.yml").read_text(encoding="utf-8")
+    assert render_compose(windows) == expected
+
+
+def test_published_render_uses_ports_and_service_names(settings):
+    rendered = render_compose(replace(settings, network=NetworkMode.PUBLISHED, mcp_port=9000, pg_port=6000))
+    assert "network_mode" not in rendered
+    assert '"127.0.0.1:9000:9000"' in rendered
+    assert '"127.0.0.1:6000:5432"' in rendered
+    assert '"--host", "0.0.0.0", "--port", "9000"' in rendered
+    assert "@postgres:5432/basic_memory" in rendered
+    assert "@127.0.0.1" not in rendered
+    published = [line for line in rendered.splitlines() if line.strip().startswith('- "') and ":" in line]
+    assert all('"127.0.0.1:' in line for line in published)
+    assert f"{settings.notes_dir.as_posix()}:/app/data/basic-memory:rw" in rendered
+    assert "@" + "PROJECT@" not in rendered
+
+
+def test_host_and_published_templates_mount_the_same_volumes(settings):
+    def mounts(text: str) -> list[str]:
+        return [line.strip() for line in text.splitlines() if line.strip().startswith("- ") and ":/" in line]
+
+    host = render_compose(settings)
+    published = render_compose(replace(settings, network=NetworkMode.PUBLISHED))
+    assert mounts(host) == mounts(published)

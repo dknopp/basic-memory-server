@@ -26,6 +26,16 @@ class TranslatePathTest(unittest.TestCase):
             "/m/x/y.jsonl",
         )
 
+    def test_macos_paths(self):
+        mac_root = "/Users/someone/.claude/projects"
+        self.assertEqual(
+            b.translate_path(mac_root + "/-Users-someone-code/abc.jsonl", mac_root, "/claude/projects"),
+            "/claude/projects/-Users-someone-code/abc.jsonl",
+        )
+        self.assertEqual(
+            b.translate_path("/Users/someone/other/t.jsonl", mac_root, "/m"), "/Users/someone/other/t.jsonl"
+        )
+
     def test_keeps_original_case_of_the_rest(self):
         self.assertEqual(b.translate_path(ROOT + r"\Mixed\Case.jsonl", ROOT, "/m"), "/m/Mixed/Case.jsonl")
 
