@@ -54,7 +54,7 @@ class Containers:
         return ["podman", "compose", "-p", COMPOSE_PROJECT, "-f", str(self.settings.compose_file), *args]
 
     def _expected_hashes(self) -> dict[str, str] | None:
-        result = self.runner.run(self._compose("config", "--hash=*"), cwd=self.settings.root)
+        result = self.runner.run(self._compose("config", "--hash=*"), cwd=self.settings.state_dir)
         if not result.ok:
             return None
         hashes = {}
@@ -82,7 +82,7 @@ class Containers:
     def check(self) -> Status:
         """CHANGE if a container is missing, stopped, or built from an older compose.yml."""
         if not self.settings.compose_file.exists():
-            return Status.change("create and start the containers")
+            return Status.change("podman compose up -d with a new compose.yml (creates or recreates the containers)")
         if self.settings.compose_file.read_text(encoding="utf-8") != render_compose(self.settings):
             return Status.change("podman compose up -d, to apply the new compose.yml")
         expected = self._expected_hashes()
@@ -103,7 +103,7 @@ class Containers:
 
     def apply(self) -> None:
         """Run `podman compose up -d`, which pulls images and recreates changed containers."""
-        result = self.runner.run(self._compose("up", "-d"), cwd=self.settings.root, timeout=1800)
+        result = self.runner.run(self._compose("up", "-d"), cwd=self.settings.state_dir, timeout=1800)
         if not result.ok:
             raise StepError(f"podman compose up failed:\n{result.summary()}")
 

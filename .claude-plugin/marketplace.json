@@ -1,0 +1,15 @@
+{
+  "name": "bm-server",
+  "description": "Basic Memory server setup for Claude Code.",
+  "owner": {
+    "name": "dknopp"
+  },
+  "allowCrossMarketplaceDependenciesOn": ["basicmachines-co"],
+  "plugins": [
+    {
+      "name": "bm-server",
+      "source": "./",
+      "description": "Set up, check and diagnose Basic Memory as a shared MCP server on Podman with Postgres + pgvector."
+    }
+  ]
+}

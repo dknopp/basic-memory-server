@@ -1,4 +1,4 @@
-"""Steps that write files: notes folder, .env, compose.yml and the container's Claude settings."""
+"""Steps that write files: notes folder, .env, compose.yml, the container's Claude settings and the bridge."""
 
 from __future__ import annotations
 
@@ -61,6 +61,7 @@ def container_settings_json(settings: Settings) -> str:
 
 
 def _replace_file(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     backup(path)
     path.write_text(content, encoding="utf-8", newline="\n")
 
@@ -88,22 +89,43 @@ class NotesDir:
 
 
 class EnvFile:
-    """The .env file with a generated Postgres password; an existing password is never replaced."""
+    """The .env file with the Postgres password.
+
+    An existing password is never replaced: the database volume keeps the password it was created
+    with. Versions before 0.2 kept .env in the checkout (`legacy_dir`), so that password is carried over.
+    """
 
     name = "Postgres password"
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
+    def _legacy_env(self) -> Path | None:
+        legacy_dir = self.settings.legacy_dir
+        if legacy_dir is None or legacy_dir.resolve() == self.settings.state_dir.resolve():
+            return None
+        legacy_env = legacy_dir / ".env"
+        return legacy_env if read_env_file(legacy_env).get(PASSWORD_KEY) else None
+
     def check(self) -> Status:
-        """OK if .env has a non-empty password."""
+        """OK if .env has a password; CHANGE to carry one over, or to generate one."""
         if read_env_file(self.settings.env_file).get(PASSWORD_KEY):
-            return Status.ok(f"set in {self.settings.env_file.name}")
+            legacy_env = self._legacy_env()
+            leftover = f"; {legacy_env} is no longer read and can be deleted" if legacy_env else ""
+            return Status.ok(f"set in {self.settings.env_file}{leftover}")
+        legacy_env = self._legacy_env()
+        if legacy_env:
+            return Status.change(f"copy the existing password from {legacy_env} to {self.settings.env_file}")
         return Status.change(f"generate a password into {self.settings.env_file}")
 
     def apply(self) -> None:
-        """Append a new random password, keeping any other lines."""
+        """Copy the older install's .env, or append a new random password keeping any other lines."""
         path = self.settings.env_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        legacy_env = self._legacy_env()
+        if legacy_env and not path.exists():
+            shutil.copy2(legacy_env, path)
+            return
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         if existing and not existing.endswith("\n"):
             existing += "\n"
@@ -159,3 +181,30 @@ class ContainerClaudeSettings:
         if self.settings.container_settings_file.is_dir():
             raise StepError(f"{self.settings.container_settings_file} is a folder")
         _replace_file(self.settings.container_settings_file, container_settings_json(self.settings))
+
+
+def packaged_bridge() -> str:
+    """The bridge script as shipped in this package."""
+    return resources.files("bm_server").joinpath("bm_bridge.py").read_text(encoding="utf-8")
+
+
+class BridgeScript:
+    """The BM_BIN bridge installed in the state folder, where code updates can't move it."""
+
+    name = "Hook bridge"
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    def check(self) -> Status:
+        """CHANGE if the installed copy is missing or differs from this version's."""
+        path = self.settings.installed_bridge
+        if not path.exists():
+            return Status.change(f"install {path}")
+        if path.read_text(encoding="utf-8") == packaged_bridge():
+            return Status.ok(str(path))
+        return Status.change(f"update {path} (old copy kept as {path.name}.bak)")
+
+    def apply(self) -> None:
+        """Write this version's bridge."""
+        _replace_file(self.settings.installed_bridge, packaged_bridge())

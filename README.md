@@ -6,6 +6,9 @@ agent (Claude Code, relay, Antigravity and others) talks to the same server at
 `http://127.0.0.1:8770/mcp`. A search there takes about 50-80 ms, against about 10 s for each
 Basic Memory CLI call.
 
+It's both a command-line installer (`bm-server`) and a Claude Code plugin whose skills run that
+installer and explain its output. The installer works without Claude Code.
+
 ## Install
 
 You need [Podman](https://podman.io), a compose provider (`podman compose version` must work), and
@@ -22,7 +25,28 @@ Then, from this folder:
 ```
 uv run bm-server            # install or update; changes only what is missing or different
 uv run bm-server --check    # report what would change; change nothing
+uv run bm-server --doctor   # --check plus diagnostics; change nothing
 ```
+
+### As a Claude Code plugin
+
+From a clone (it runs in place, so `git pull` updates it):
+
+```
+claude plugin marketplace add <path to this folder>
+claude plugin install bm-server@bm-server
+```
+
+Or straight from GitHub: `/plugin install bm-server --marketplace dknopp/basic-memory-server`.
+Installing it also installs the official `basic-memory` plugin, whose hooks this setup serves.
+
+| Skill | What it does |
+|---|---|
+| `/bm-server:setup [options]` | Runs `--check`, asks before anything disruptive (recreating containers, `--machine-memory`, new ports), installs, and says when to restart Claude Code. Runs only when you type it. |
+| `/bm-server:check [options]` | Runs `--check` and summarizes it. |
+| `/bm-server:doctor [options]` | Runs `--doctor` and explains each finding with its fix. Changes nothing. |
+
+Options are the installer's own, such as `--machine-memory 4096`.
 
 Run it again whenever you like: each step checks what is there first. It prints one line per step:
 
@@ -33,9 +57,17 @@ Run it again whenever you like: each step checks what is there first. It prints 
 | `todo` | `--check` only: the step would change something |
 | `warn` | works, but worth knowing |
 | `skip` | `--check` only: depends on a change above, so it can't be checked yet |
-| `FAIL` | stops the run; the message says what to fix |
+| `FAIL` | stops the run (`--doctor` keeps going); the message says what to fix |
 
-`--check` exits with 0 if everything is in place, 1 if something would change, and 2 on a failure.
+`--check` and `--doctor` exit with 0 if everything is in place, 1 if something would change, and 2
+on a failure.
+
+Generated files live in **`~/.bm-server`** (`--state-dir`, or the `BM_SERVER_HOME` environment
+variable): `.env`, `compose.yml`, `claude-settings.json` and the installed `bm_bridge.py`. They
+stay outside the code, so updating or reinstalling the plugin (a new versioned folder) or deleting
+the clone never moves or loses the Postgres password. Versions before 0.2 kept them in this folder:
+the first run copies the old `.env` across, recreates the containers once for the new mount path
+(the volumes are kept), and says when the old `.env` can be deleted.
 
 ## What it sets up
 
@@ -45,8 +77,9 @@ Run it again whenever you like: each step checks what is there first. It prints 
 2. **Notes folder:** `~/basic-memory` by default (`--notes-dir`), mounted at `/app/data/basic-memory`.
    On macOS a further step checks that it, `~/.claude/projects` and this folder are visible inside the
    machine. The machine's shared folders can only be set when it is created.
-3. **`.env`:** a generated Postgres password. An existing password is never replaced, because the
-   database volume keeps the password it was created with.
+3. **`.env`:** a generated Postgres password, or the one an older install kept in this folder. An
+   existing password is never replaced, because the database volume keeps the password it was
+   created with.
 4. **`compose.yml`:** rendered from one of two templates in [src/bm_server/templates](src/bm_server/templates),
    chosen by `--network`:
    - `host` (the default on Windows and Linux): containers share the VM's network.
@@ -67,13 +100,19 @@ Run it again whenever you like: each step checks what is there first. It prints 
    machine (macOS) or on Linux it's the user's service, plus lingering, so it starts without a login.
    On macOS a launchd agent (`~/Library/LaunchAgents/local.bm-server.podman-machine.plist`) also
    starts the machine at login.
-9. **Claude Code:** registers the `basic-memory` MCP server at user scope, and sets `env.BM_BIN` in
-   `~/.claude/settings.json` to run [bm_bridge.py](bm_bridge.py). Your other settings are kept, and
-   `settings.json.bak` holds the previous file. `--skip-claude` leaves Claude Code alone.
-10. **Search:** runs `bm_search` twice through the server and reports the times.
+9. **Claude Code:** registers the `basic-memory` MCP server at user scope, installs
+   [bm_bridge.py](src/bm_server/bm_bridge.py) as `~/.bm-server/bm_bridge.py`, and sets `env.BM_BIN`
+   in `~/.claude/settings.json` to run it. Your other settings are kept, and `settings.json.bak`
+   holds the previous file. `--skip-claude` leaves Claude Code alone.
+10. **Local Basic Memory CLI:** warns if `~/.basic-memory/config.json` or `BASIC_MEMORY_DATABASE_*`
+    variables point your own `basic-memory` CLI at the server's Postgres. The CLI sees the notes at
+    a host path and the server at `/app/data/basic-memory`, so the two would fight over one index.
+    It never edits that file.
+11. **Search:** runs `bm_search` twice through the server and reports the times.
 
-The generated files (`.env`, `compose.yml`, `claude-settings.json`) are machine-specific and not
-committed.
+`--doctor` adds three read-only diagnostics: errors in the last 200 server log lines,
+`basic-memory doctor` run inside the container, and the `BM_BIN` command answering `--version`
+through the container, as the plugin's hooks will call it.
 
 ## Why it is set up this way
 
@@ -86,6 +125,9 @@ committed.
 - **Polling:** edits made on the host through the VM's shared folders (the `C:\` mount, or virtiofs
   on macOS) don't reliably raise file events in the VM, so the server runs with
   `WATCHFILES_FORCE_POLLING=true`. Changes show up in about 7 s.
+- **MCP registration and `BM_BIN` stay in the installer, not the plugin:** a plugin can't set
+  environment variables for other plugins' hooks, and a plugin `.mcp.json` would fix the port while
+  standalone users would still need `claude mcp add`.
 - **bm_bridge.py:** the Basic Memory Claude Code plugin's hooks call `$BM_BIN hook ...`. The bridge
   runs those calls inside the container and rewrites the hook's Windows `transcript_path` to the
   read-only `/claude/projects` mount.
@@ -113,12 +155,15 @@ template changes it, because any change would restart the containers of existing
 |---|---|
 | `src/bm_server/cli.py` | arguments, step order, output and exit codes |
 | `src/bm_server/steps.py` | the check / apply / re-check model |
-| `src/bm_server/files.py` | notes folder, `.env`, `compose.yml`, `claude-settings.json` |
+| `src/bm_server/files.py` | notes folder, `.env`, `compose.yml`, `claude-settings.json`, the installed bridge |
 | `src/bm_server/platforms.py` | what differs by operating system, as data (`PROFILES`) |
 | `src/bm_server/machine.py` | the Podman machine: finding it, its state, running commands inside it |
 | `src/bm_server/machine_steps.py` | machine running, memory, shared folders, restart service |
 | `src/bm_server/launch_agent.py` | macOS launchd agent that starts the machine at login |
 | `src/bm_server/podman.py` | Podman itself, containers, readiness |
 | `src/bm_server/claude.py` | MCP registration, `BM_BIN`, the final search |
+| `src/bm_server/local_cli.py` | the check on the host's own Basic Memory CLI |
+| `src/bm_server/doctor.py` | `--doctor` diagnostics |
 | `src/bm_server/mcp_client.py` | minimal streamable-HTTP MCP client (standard library only) |
-| `bm_bridge.py` | the `BM_BIN` bridge for the plugin hooks |
+| `src/bm_server/bm_bridge.py` | the `BM_BIN` bridge for the plugin hooks (a standalone uv script) |
+| `.claude-plugin/`, `skills/` | the Claude Code plugin |

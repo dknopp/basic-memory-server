@@ -1,0 +1,13 @@
+{
+  "name": "bm-server",
+  "description": "Set up, check and diagnose Basic Memory as a shared MCP server on Podman with Postgres + pgvector, and connect Claude Code and the Basic Memory plugin's hooks to it.",
+  "version": "0.2.0",
+  "repository": "https://github.com/dknopp/basic-memory-server",
+  "author": {
+    "name": "dknopp"
+  },
+  "keywords": ["basic-memory", "mcp", "podman", "postgres", "pgvector"],
+  "dependencies": [
+    { "name": "basic-memory", "marketplace": "basicmachines-co" }
+  ]
+}

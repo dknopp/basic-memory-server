@@ -59,13 +59,13 @@ def visible(*folders: Path) -> dict[tuple[str, ...], CommandResult]:
 
 
 def test_shared_folders_ok(settings: Settings) -> None:
-    folders = (settings.notes_dir, settings.claude_dir / "projects", settings.root)
+    folders = (settings.notes_dir, settings.claude_dir / "projects", settings.state_dir)
     runner = FakeRunner({**machine_responses(machine_entry(), rootful=False), **visible(*folders)})
     assert SharedFolders(runner, settings).check().state is State.OK
 
 
 def test_shared_folders_fail_names_the_missing_folder(settings: Settings) -> None:
-    runner = FakeRunner({**machine_responses(machine_entry(), rootful=False), **visible(settings.root)})
+    runner = FakeRunner({**machine_responses(machine_entry(), rootful=False), **visible(settings.state_dir)})
     status = SharedFolders(runner, settings).check()
     assert status.state is State.FAIL
     assert str(settings.notes_dir) in status.detail

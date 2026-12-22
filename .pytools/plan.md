@@ -1,188 +1,225 @@
-# Plan: macOS support for bm-server
+# Plan: bm-server as a Claude Code plugin
 
 ## Goal
 
-`uv run bm-server` should set up the same shared Basic Memory server on macOS as it does on Windows.
-The blocker is networking. On macOS the Podman machine is an applehv or libkrun VM whose ports reach
-the Mac only when they are *published* (through gvproxy), so `network_mode: host` leaves the server
-unreachable at `127.0.0.1:8770`. macOS therefore gets a second compose layout: a compose network,
-ports published on `127.0.0.1`, Basic Memory listening on `0.0.0.0` inside its container, and
-Postgres reached by its service name.
+Make this repository a Claude Code plugin, so the setup work for the Basic Memory plugin is something
+Claude can run, explain and repair: `/bm-server:setup`, `/bm-server:check`, `/bm-server:doctor`.
+The `bm-server` Python CLI stays the core and keeps working without Claude (`uv run bm-server`),
+because relay, Antigravity and a fresh machine need the server before any plugin exists. The skills
+only run the CLI and explain its output.
 
-The other macOS differences:
+Three changes to the CLI come with it:
 
-- The machine is rootless by default. That is fine with published ports, so the rootful warning
-  applies only to the host-network layout.
-- Only folders inside the machine's volume mounts (by default `$HOME`) can be bind-mounted. The
-  notes folder, `~/.claude/projects` and this folder must be under one.
-- `podman-restart.service` must be enabled for the machine's user (`systemctl --user`), with
-  lingering, instead of system-wide.
-- Nothing starts the machine at login unless Podman Desktop is set to. A launchd agent does it.
+1. **A stable state folder.** Today `.env` (the Postgres password), `compose.yml`,
+   `claude-settings.json` and the `BM_BIN` bridge all live next to the code (`PROJECT_ROOT`).
+   - A plugin installed from git is copied to `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`,
+     so that folder changes on every update.
+   - `${CLAUDE_PLUGIN_DATA}` (`~/.claude/plugins/data/<id>/`) survives updates but is deleted on
+     uninstall. That would lose the password the database volume was created with, and standalone
+     users don't have it.
 
-**Constraint:** the Windows output must not change. The host-network `compose.yml` renders
-byte-for-byte as it does today, so the live setup still reports `ok` and nothing restarts.
+   So all generated files and an installed copy of the bridge move to **`~/.bm-server/`**
+   (`--state-dir`, or the `BM_SERVER_HOME` environment variable). `BM_BIN` points at
+   `~/.bm-server/bm_bridge.py`, which survives updates, reinstalls and moving the checkout. An
+   existing `.env` in the old location is copied across, never regenerated.
+
+2. **A check on the local Basic Memory CLI** (the "step 5" cleanup). It warns if
+   `~/.basic-memory/config.json`, or `BASIC_MEMORY_DATABASE_*` variables in the host's environment,
+   point the Windows/macOS CLI at the container's Postgres. Two indexers with different paths for
+   `main` would fight over one database. It reports with the fix and never edits that file: the
+   user's CLI config isn't ours to rewrite.
+
+3. **A `doctor` mode** with read-only diagnostics, used by `/bm-server:doctor`:
+   - recent errors in the container logs
+   - `basic-memory doctor` run inside the container
+   - the bridge answering through `BM_BIN`
+   - plus every normal check
+
+What the docs settle (code.claude.com plugin reference, checked 2026-12-22):
+
+- **No plugin-level `env`:** a plugin can't set `BM_BIN`, so it stays an installer step in the
+  user's `settings.json`.
+- **Local-path marketplaces run in place**, so `${CLAUDE_PLUGIN_ROOT}` is the checkout. Git
+  marketplaces are copied to the versioned cache; both work once state is in `~/.bm-server`.
+- **MCP registration stays in the installer.** A plugin `.mcp.json` would hard-code the port, and
+  standalone users would still need `claude mcp add`. One owner avoids two registrations.
+- **Skills:** `${CLAUDE_PLUGIN_ROOT}` and `$ARGUMENTS` expand in SKILL.md. `` !`cmd` `` injection
+  runs before Claude sees the skill (as pytools does). Frontmatter supports `description`,
+  `argument-hint`, `allowed-tools` and `disable-model-invocation`.
+- **Manifests:** `plugin.json` needs only `name`, and the validator warns without `version`,
+  `description` and `author`. `marketplace.json` needs `name`, `owner` and `plugins`.
 
 ## Data
 
-- `OperatingSystem(Enum)`: `WINDOWS`, `MACOS`, `LINUX`; `OperatingSystem.from_platform(sys.platform)`.
-- `NetworkMode(Enum)`: `HOST`, `PUBLISHED`. Its value is the template file name
-  (`compose.host.yml`, `compose.published.yml`), so choosing a template is a lookup, not an if/elif.
-- `PlatformProfile` (frozen dataclass): `system: OperatingSystem`, `uses_machine: bool`,
-  `default_network: NetworkMode`, `needs_login_agent: bool`. A module-level
-  `PROFILES: dict[OperatingSystem, PlatformProfile]`:
-  - Windows: machine, host network, no agent
-  - macOS: machine, published ports, agent
-  - Linux: no machine, host network, no agent
-- `Machine` (frozen dataclass, replacing the raw dicts from `podman machine list`): `name`, `running`,
-  `memory_mib`, `rootful`, `vm_type`, `mounts: tuple[Mount, ...]`; `Machine.from_inspect(json)`.
-  Methods: `shares(path) -> bool` (True for WSL, which mounts every drive; otherwise path is under a
-  mount source) and `systemctl(*args) -> list[str]` (`podman machine ssh <name> systemctl [--user] ...`,
-  `--user` when rootless). Behaviour lives with its data (Information Expert), and this also fixes the
-  review's raw-dict finding.
-- `Mount` (frozen dataclass): `source: str`, `target: str`.
-- `Settings` gains `network: NetworkMode` and `launch_agents_dir: Path` (default
-  `~/Library/LaunchAgents`, injected so tests use tmp_path).
+- `Mode(Enum)` in `steps.py`: `INSTALL`, `CHECK`, `DOCTOR`, with `applies_changes` (True only for
+  `INSTALL`). It replaces `run_steps(apply_changes: bool)` and `summarize(check_only: bool)`, the
+  flag parameters left as a trade-off in the last two plans. With a third mode, an enum is clearly
+  right.
+- `Settings` (changed):
+  - `state_dir: Path`, defaulting to `default_state_dir()`: `BM_SERVER_HOME`, else `~/.bm-server`.
+  - `legacy_dir: Path | None`: `PROJECT_ROOT`, where older versions kept `.env`; `None` in tests.
+  - `local_cli_config: Path`: `~/.basic-memory/config.json`.
+  - `env_file`, `compose_file` and `container_settings_file` derive from `state_dir`.
+  - `installed_bridge` is `state_dir / "bm_bridge.py"`, and `bm_bin` uses it.
+  - `root` is removed; `PROJECT_ROOT` stays only as the legacy location.
+- `LocalCliConfig` (frozen dataclass, `local_cli.py`): `backend: str`, `database_url: str | None`,
+  `source: str` (config file or environment). `points_at(pg_port) -> bool` is the Information
+  Expert for "is this our Postgres?".
 
 ## Modules and layers
 
-The project is a command-line tool, so the layers are: `cli` (composition root, input and output),
-the step modules (use cases), and the `Runner` and filesystem at the edge.
+The layers are the same as before: `cli` (composition root, input and output) → step modules
+(use cases) → `Runner` and the filesystem (edge).
 
-- `platforms.py` (new): `OperatingSystem`, `NetworkMode`, `PlatformProfile`, `PROFILES`. Data only.
-- `machine.py` (new): `Mount`, `Machine`, `find_machine(runner)`, moved here from podman.py and
-  returning `Machine | None`; `remove_reserved_name_file` and the scratch-folder `podman machine ssh`
-  helper also move here. Knows how to read and address the Podman machine.
-- `podman.py` (changed): the steps use `Machine`.
-  - `PodmanInstalled`: no macOS refusal.
-  - `MachineRunning`: warns on rootless only when the network mode is `HOST`.
-  - `SharedFolders` (new step): FAIL if the notes folder, `~/.claude/projects` or the project folder
-    is outside the machine's mounts. The fix (`podman machine init -v ...`) is in the message,
-    because mounts can't change without re-creating the machine.
-  - `RestartService`: takes `Machine | None` lookups instead of `uses_machine: bool`, uses
-    `Machine.systemctl`, and for rootless machines also checks and enables lingering
-    (`loginctl enable-linger`).
-- `launch_agent.py` (new): `LoginAgent` step (macOS only). It writes
-  `~/Library/LaunchAgents/local.bm-server.podman-machine.plist` (RunAtLoad,
-  `podman machine start <name>`, with podman's absolute path) using `plistlib`, then runs
-  `launchctl bootstrap gui/<uid> <plist>`. Check: OK when the plist exists with the same content.
-- `files.py` (changed): `render_compose` picks the template from `settings.network`; the published
-  template adds no new placeholders.
-- `templates/compose.yml` → `templates/compose.host.yml` (renamed, content unchanged);
-  `templates/compose.published.yml` (new).
-- `cli.py` (changed): `--network {host,published}` (default from the profile). `build_steps` takes a
-  `PlatformProfile` instead of a platform string and adds `SharedFolders` and `LoginAgent` where the
-  profile says so.
-- `bm_bridge.py`: no change. It already handles POSIX paths, since `_norm` is a no-op for them; a
-  test confirms it.
-
-### Published-ports compose (sketch)
-
-- **postgres:** no `network_mode` and no port override (listens on 5432 inside the network),
-  `ports: ["127.0.0.1:@PG_PORT@:5432"]`, `pg_isready -U basic_memory -d basic_memory`.
-- **basic-memory:** `--host 0.0.0.0 --port @MCP_PORT@`, `ports: ["127.0.0.1:@MCP_PORT@:@MCP_PORT@"]`,
-  `BASIC_MEMORY_DATABASE_URL: ...@postgres:5432/basic_memory`. Volumes, polling and environment are
-  the same as the host layout.
+- `steps.py` (changed): `Mode`; `run_steps(steps, mode, report)`.
+- `config.py` (changed): state folder, legacy folder and local CLI config paths.
+- `bm_bridge.py` moves to `src/bm_server/bm_bridge.py`, as package data with the same content. It's
+  still a stand-alone `uv run --script` file that uses only the standard library; tests import it as
+  `bm_server.bm_bridge`.
+- `files.py` (changed): two new steps.
+  - `LegacyEnvFile` copies `<legacy_dir>/.env` into the state folder when the state folder has none.
+    It runs before `EnvFile`, so an existing password is kept.
+  - `BridgeScript` installs or updates `state_dir/bm_bridge.py` from the package copy, keeping a
+    `.bak` when it replaces a different file.
+- `local_cli.py` (new): `read_local_cli_config(path, environ) -> LocalCliConfig | None` and the
+  `LocalCli` step. That step is OK if there is no config or the backend is SQLite, and WARN, with
+  the fix, if it points at `127.0.0.1:<pg_port>`.
+- `doctor.py` (new), with read-only steps used only in `Mode.DOCTOR`:
+  - `ContainerLogs`: `podman logs --tail 200 basic-memory`. WARN with the count and the last
+    `ERROR`/`Traceback` line.
+  - `ContainerDoctor`: `podman exec basic-memory basic-memory doctor`. OK, or WARN with the problems
+    it lists.
+  - `BridgeAnswers`: runs the `BM_BIN` command from settings with `--version`. OK with the version,
+    FAIL if the bridge can't reach the container.
+- `cli.py` (changed):
+  - `--check` and `--doctor` become a mutually exclusive group that sets the `Mode`.
+  - `--state-dir` is new.
+  - `build_steps(settings, runner, profile, mode, ...)` adds `LegacyEnvFile` and `BridgeScript`
+    (before the Claude steps), `LocalCli`, and the doctor steps in `DOCTOR` mode.
+- Plugin files, with no Python in them:
+  - `.claude-plugin/plugin.json`: name `bm-server`, version kept equal to pyproject's, a
+    description, an author, keywords, and a dependency on `basic-memory` from the `basicmachines-co`
+    marketplace.
+  - `.claude-plugin/marketplace.json`: one plugin at `./`, and
+    `allowCrossMarketplaceDependenciesOn: ["basicmachines-co"]`, as pytools does.
+- Skills:
+  - `skills/check/SKILL.md` injects `uv run --project "${CLAUDE_PLUGIN_ROOT}" bm-server --check`
+    and summarizes it. Read-only, so Claude may invoke it itself.
+  - `skills/doctor/SKILL.md` injects `... bm-server --doctor $ARGUMENTS`. It explains each finding
+    and suggests fixes; it changes nothing without the user.
+  - `skills/setup/SKILL.md` has `disable-model-invocation: true`, because it changes the machine.
+    It injects `--check` first, explains what will change, and asks only before disruptive options
+    (`--machine-memory`, a `--network` change, anything restarting the containers). It then runs
+    the install through the Bash tool (`allowed-tools` limited to that command) and reports the
+    result. It reminds the user to restart Claude Code when `BM_BIN` or the MCP registration
+    changed.
 
 ## Dependencies
 
-`cli` → step modules → `machine`, `platforms`, `config`, `runner.Runner` (Protocol),
-`mcp_client`. Only `cli.main` chooses concrete things: `SubprocessRunner`,
-`PROFILES[OperatingSystem.from_platform(sys.platform)]` and `Settings`. Steps receive the runner,
-settings and profile by constructor. `LoginAgent` also receives the uid through `os.getuid` at
-construction, as a parameter defaulted in cli, so tests pass a fixed one. Nothing imports `cli`.
+- `cli.main` is still the only place that makes concrete choices: `SubprocessRunner`, the
+  platform profile, `os.environ` (passed to `LocalCli`) and `Settings`.
+- The new steps take `Runner` and `Settings` (and `environ: Mapping[str, str]` for `LocalCli`)
+  by constructor.
+- `doctor.py` reads `BM_BIN` through the existing `BmBinSetting` loader in `claude.py`, rather than
+  re-parsing settings.json (no duplication).
+- The skills depend only on the CLI's command line and output format, never on Python internals.
 
 ## Patterns
 
-- **Dict mapping instead of if/elif** (Separate Creation from Use): `PROFILES` and the
-  `NetworkMode`-valued template names decide everything that differs by OS.
-- **Information Expert:** `Machine.shares()` and `Machine.systemctl()`.
-- Steps keep the existing check / apply Protocol. No Strategy classes for networking: a template
-  choice is enough (KISS).
+- **Mode enum instead of boolean flags** (code-quality rule 3).
+- **Information Expert:** `LocalCliConfig.points_at()`.
+- Steps keep the check / apply Protocol. Doctor steps are ordinary read-only steps with a no-op
+  `apply()`, so they reuse `run_steps` and the output format. No new framework.
 
 ## Files
 
-- New: `src/bm_server/platforms.py`, `src/bm_server/machine.py`, `src/bm_server/launch_agent.py`,
-  `src/bm_server/templates/compose.published.yml`.
-- Renamed: `templates/compose.yml` → `templates/compose.host.yml`.
-- Changed: `podman.py` (about 300 lines now, smaller once the machine helpers move out), `files.py`,
-  `cli.py`, `config.py`, `README.md`.
-- Every module stays well under `max-module-lines = 600`.
+- New:
+  - `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`
+  - `skills/setup/SKILL.md`, `skills/check/SKILL.md`, `skills/doctor/SKILL.md`
+  - `src/bm_server/local_cli.py`, `src/bm_server/doctor.py`
+  - `tests/test_local_cli.py`, `tests/test_doctor.py`, `tests/test_plugin_files.py`
+- Moved: `bm_bridge.py` → `src/bm_server/bm_bridge.py`; `tests/test_bm_bridge.py` imports from the
+  package.
+- Changed:
+  - `src/bm_server/config.py`, `steps.py`, `files.py`, `cli.py`, `claude.py` (`bm_bin` uses
+    `installed_bridge`)
+  - `tests/test_files.py`; the Windows golden fixture's container-settings path moves to
+    `~/.bm-server`, and the template itself is unchanged
+  - `tests/test_cli.py`, `tests/test_steps.py`
+  - `README.md`, `pyproject.toml` (version 0.2.0)
+- Every module stays under 300 lines, well inside `max-module-lines = 600`.
+
+### One-time effect on the live Windows setup
+
+The first run moves state to `~/.bm-server`.
+
+- `.env` is copied, not regenerated.
+- `compose.yml` changes only in the host path of the `claude-settings.json` mount. Compose then
+  recreates both containers once, keeping their named volumes, because the compose project name
+  (`basic-memory-server`) is unchanged.
+- `BM_BIN` changes to the installed bridge.
+
+Old files in the checkout are left in place and listed for deletion. The setup skill says all this
+before running.
 
 ## Tests
 
-All without a Mac or real services, using the existing `FakeRunner` and `tmp_path`:
+All with `FakeRunner`, `tmp_path` and injected environment mappings:
 
-- `test_platforms.py`: `from_platform` for win32, darwin and linux; each profile's values.
-- `test_machine.py`:
-  - `Machine.from_inspect` with Windows (WSL) and macOS (applehv) inspect JSON fixtures, including
-    mounts.
-  - `shares()` inside, outside, the WSL case, and a path whose prefix matches only as text
-    (`/Users/a` vs `/Users/ab`).
-  - `systemctl()` with and without `--user`.
+- `test_steps.py`: `run_steps` per `Mode` (INSTALL applies, CHECK and DOCTOR never apply, server
+  steps are skipped after a pending change in CHECK and DOCTOR).
 - `test_files.py`:
-  - **Golden test:** the host render with the original Windows values equals a checked-in fixture,
-    `tests/fixtures/compose.host.windows.yml`, so the Windows output can't drift.
-  - The published render has no `network_mode`, publishes only on `127.0.0.1`, and reaches Postgres
-    at `@postgres:5432`.
-- `test_podman.py`:
-  - `SharedFolders` OK and FAIL.
-  - `RestartService` on a rootless machine: user service and linger, both checked and enabled.
-  - `MachineRunning` doesn't warn on rootless with `PUBLISHED`.
-- `test_launch_agent.py`: plist content via `plistlib.loads`, the `launchctl bootstrap` call, and a
-  rerun that changes nothing.
-- `test_cli.py`: macOS step list includes `SharedFolders` and `LoginAgent`; `--network` overrides the
-  profile default.
-- `test_bm_bridge.py`: a macOS transcript path (`/Users/someone/.claude/projects/...`) translates.
-
-### Verifying without a Mac
-
-The published layout can be checked inside the Windows Podman machine, next to the live setup:
-
-1. Render `compose.published.yml` into a scratch folder with ports 8771 and 5434. Container names
-   and the compose project (`-p bm-verify`) are changed in the scratch copy only.
-2. Run `podman compose -p bm-verify up -d`, then from inside the machine
-   (`podman machine ssh curl ...`) do the MCP initialize handshake on `127.0.0.1:8771`, and check
-   that Basic Memory reached Postgres by service name (`basic-memory doctor` in the container).
-3. Run `podman compose -p bm-verify down -v`, which deletes only the verify volumes.
-
-That covers the compose file, service-name database access, binding to `0.0.0.0` and the published
-ports. It can't cover gvproxy forwarding to macOS localhost, the `$HOME` mount, rootless user
-systemd and linger, or launchd. Those need one run on a Mac, `uv run bm-server --check` then
-`uv run bm-server`, and the plan lists them as open.
+  - `LegacyEnvFile` copies the password once and never overwrites an existing state `.env`.
+  - `BridgeScript` installs, leaves an identical copy alone, and backs up a different one.
+  - The golden host render matches the updated fixture.
+- `test_local_cli.py`:
+  - OK with no config, with SQLite, and with Postgres pointing elsewhere.
+  - WARN for a config at `127.0.0.1:<pg_port>`, and for `BASIC_MEMORY_DATABASE_URL` in the
+    environment, which takes precedence.
+  - Malformed JSON gives WARN, not a crash.
+- `test_doctor.py`:
+  - Logs with and without errors.
+  - `basic-memory doctor` clean and with problems.
+  - The bridge answering, failing, and with `BM_BIN` unset.
+- `test_cli.py`:
+  - `--check` and `--doctor` are mutually exclusive, and each maps to its `Mode`.
+  - The doctor steps appear only in `DOCTOR`.
+  - `--state-dir` and `BM_SERVER_HOME` set `state_dir`.
+- `test_plugin_files.py`:
+  - Both manifests parse and have the required fields.
+  - `plugin.json`'s version equals pyproject's.
+  - Each skill's frontmatter has a `description`, and its commands use `${CLAUDE_PLUGIN_ROOT}`.
+  - `setup` has `disable-model-invocation: true`; `check` and `doctor` inject only read-only modes.
+- **Manual, once:**
+  - `claude plugin validate .`
+  - Install from the local directory marketplace and run `/bm-server:check` and `/bm-server:doctor`.
+  - Run `uv run bm-server` on the live setup to confirm the one-time migration (password kept,
+    containers recreated once, search still works), then run `--check` for all `ok`.
 
 ## Reference check
 
 - `references/design-principles.md`:
-  - **Start with the Data:** led to the `Machine`, `Mount`, `PlatformProfile` and `NetworkMode`
-    types before any step changes.
-  - **Separate Creation from Use:** led to the `PROFILES` dict, so cli no longer passes a
-    platform string and an `uses_machine` flag.
-  - **KISS/YAGNI:** removed an earlier idea of `--compose-project` and `--container-prefix`
-    options, which only the no-Mac verification needed. That verification now edits a scratch copy
-    of the rendered file instead.
+  - **Separate Creation from Use:** `os.environ` is injected into `LocalCli` from `cli.main`
+    instead of read inside the step.
+  - **Start with the Data:** led to the `LocalCliConfig` dataclass before the step, and to the
+    state folder as a `Settings` field rather than paths computed in each step.
+  - **KISS/YAGNI:** dropped an automatic "fix" for the local CLI config, which would edit a file we
+    don't own, in favour of a WARN with the command. Also no plugin hooks and no `.mcp.json`.
 - `references/code-quality.md`:
-  - **Rule 3, no flags as parameters:** `RestartService(uses_machine: bool)` is replaced by a
-    machine lookup and the profile.
-  - **Rule 9, no bare primitives:** led to the `OperatingSystem` and `NetworkMode` enums instead of
-    `sys.platform` strings.
-  - **Rule 6, no parallel data:** led to `Mount` as one dataclass, not separate source and target
-    lists.
-- `references/dependency-injection.md`: no changes. Runner, settings, profile and uid are all passed
-  in, and concrete choices stay in `cli.main`.
-- `references/patterns/strategy.md`: confirmed that a dict lookup is enough. The layouts differ only
-  in data (which template), not behaviour, so no Strategy Protocol.
+  - **Rule 3, no flags as parameters:** `Mode` replaces `apply_changes` and `check_only`.
+  - **Rule 10, no dead code:** the review found `Machine.systemctl()` used only by tests. The plan
+    reuses `BmBinSetting`'s loader in doctor instead of adding a second settings parser. Folding
+    `RestartService` onto `Machine.systemctl()` is left for its own change, to keep this one about
+    the plugin.
+- `references/project-organization.md`: new modules are named for what they hold (`local_cli`,
+  `doctor`), with no `utils` or `helpers` module. Absolute imports are unchanged.
+- `references/error-handling.md`: "fail fast" and "don't catch what you can't handle" led to this:
+  - Malformed `config.json` becomes a WARN at the edge (`read_local_cli_config` catches only
+    `ValueError` and `OSError`).
+  - Steps raise `StepError` only from `apply()`.
 - **Trade-offs accepted on purpose:**
-  - `run_steps(apply_changes: bool)` and `summarize(check_only: bool)` keep their flags for now
-    (rule 3). Changing them to a `Mode` enum is unrelated to macOS and can be its own small change.
-  - Container names stay fixed (`basic-memory`, `basic-memory-postgres`), because `bm_bridge.py`
-    and the live setup depend on them.
-
-## Implementation notes (changes from the plan)
-
-- **Shared folders:** `podman machine inspect` has no mount list (seen on Windows; unconfirmed on
-  macOS), so `Mount` and `Machine.shares()` became `machine_sees()`, which runs
-  `test -d <path>` inside the machine. It's simpler and works on any VM type.
-- **Machine steps** moved to `machine_steps.py`, which keeps `podman.py` to Podman, containers and
-  readiness. The output-tail helper became `CommandResult.summary()`.
-- **`.gitignore`** patterns are now anchored (`/compose.yml`). The unanchored pattern had kept the
-  compose template out of the first commit.
+  - The dependency on the `basic-memory` plugin means installing bm-server also pulls the official
+    plugin, which is the reason for this repo. The MCP server alone would work without it.
+  - `build_steps(skip_claude: bool)` keeps its flag: it's a composition-root option, not behaviour
+    inside a function.
+  - The live setup's containers are recreated once by the state-folder move.

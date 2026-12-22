@@ -53,7 +53,7 @@ services:
       # Settings for the Basic Memory plugin's hooks, which run in here via BM_BIN.
       # Pins primaryProject outside Claude Code's own settings.json, whose validator
       # rejects the basicMemory block.
-      - C:/Users/someone/projects/basic-memory-server/claude-settings.json:/home/appuser/.claude/settings.json:ro
+      - C:/Users/someone/.bm-server/claude-settings.json:/home/appuser/.claude/settings.json:ro
       # Claude Code transcripts, read-only, for the PreCompact checkpoint hook.
       # bm_bridge.py rewrites the hook's Windows transcript_path to this mount.
       - C:/Users/someone/.claude/projects:/claude/projects:ro

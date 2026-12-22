@@ -8,6 +8,24 @@ from enum import Enum
 from typing import Protocol
 
 
+class Mode(Enum):
+    """What a run does: install changes, or only report (check, doctor)."""
+
+    INSTALL = "install"
+    CHECK = "check"
+    DOCTOR = "doctor"
+
+    @property
+    def applies_changes(self) -> bool:
+        """True only when installing."""
+        return self is Mode.INSTALL
+
+    @property
+    def stops_on_failure(self) -> bool:
+        """Install and check stop at a failure; doctor keeps going, since later diagnostics explain it."""
+        return self is not Mode.DOCTOR
+
+
 class State(Enum):
     """Outcome of a step's check."""
 
@@ -78,8 +96,8 @@ class StepResult:
 Reporter = Callable[[StepResult], None]
 
 
-def run_steps(steps: Sequence[Step], apply_changes: bool, report: Reporter) -> list[StepResult]:
-    """Check each step and, when `apply_changes`, apply and re-check those that need a change.
+def run_steps(steps: Sequence[Step], mode: Mode, report: Reporter) -> list[StepResult]:
+    """Check each step and, when installing, apply and re-check those that need a change.
 
     Stops at the first step that fails, because later steps depend on earlier ones.
     """
@@ -91,11 +109,11 @@ def run_steps(steps: Sequence[Step], apply_changes: bool, report: Reporter) -> l
             results.append(result)
             report(result)
             continue
-        result = _run_step(step, apply_changes)
+        result = _run_step(step, mode.applies_changes)
         pending = pending or result.status.state is State.CHANGE
         results.append(result)
         report(result)
-        if result.status.state is State.FAIL:
+        if result.status.state is State.FAIL and mode.stops_on_failure:
             break
     return results
 

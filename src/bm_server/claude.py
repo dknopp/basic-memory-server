@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 from typing import Any
 
 from bm_server.config import MCP_SERVER_NAME, Settings
@@ -77,6 +78,26 @@ class McpRegistration:
             raise StepError(f"claude mcp add failed: {result.output()}")
 
 
+def load_claude_settings(path: Path) -> dict[str, Any]:
+    """Claude Code's settings.json as a dict; empty if the file is missing."""
+    if not path.exists():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise StepError(f"{path} is not valid JSON ({error}); fix it and run again") from error
+    if not isinstance(loaded, dict):
+        raise StepError(f"{path} is not a JSON object")
+    return loaded
+
+
+def configured_bm_bin(settings: Settings) -> str | None:
+    """The BM_BIN value Claude Code's settings.json currently holds."""
+    env = load_claude_settings(settings.claude_settings_file).get("env", {})
+    value = env.get("BM_BIN") if isinstance(env, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
 class BmBinSetting:
     """BM_BIN in Claude Code's settings.json points at bm_bridge.py, so plugin hooks run in the container."""
 
@@ -86,21 +107,10 @@ class BmBinSetting:
         self.settings = settings
 
     def _load(self) -> dict[str, Any]:
-        path = self.settings.claude_settings_file
-        if not path.exists():
-            return {}
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as error:
-            raise StepError(f"{path} is not valid JSON ({error}); fix it and run again") from error
-        if not isinstance(loaded, dict):
-            raise StepError(f"{path} is not a JSON object")
-        return loaded
+        return load_claude_settings(self.settings.claude_settings_file)
 
     def check(self) -> Status:
-        """FAIL without the bridge or uv; CHANGE if BM_BIN differs."""
-        if not self.settings.bridge_script.exists():
-            return Status.fail(f"{self.settings.bridge_script} is missing")
+        """FAIL without uv; CHANGE if BM_BIN differs (the Hook bridge step installs the bridge itself)."""
         if shutil.which("uv") is None:
             return Status.fail("uv not found on PATH; the bridge runs with `uv run --script`")
         try:

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import bm_bridge as b
+from bm_server import bm_bridge as b
 
 ROOT = r"C:\Users\someone\.claude\projects"
 

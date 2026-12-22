@@ -11,10 +11,12 @@ import pytest
 
 from bm_server.config import Settings
 from bm_server.files import (
+    BridgeScript,
     ComposeFile,
     ContainerClaudeSettings,
     EnvFile,
     NotesDir,
+    packaged_bridge,
     read_env_file,
     render_compose,
 )
@@ -76,6 +78,67 @@ def test_env_file_keeps_other_lines_and_an_existing_password(settings):
     assert read_env_file(settings.env_file)["POSTGRES_PASSWORD"] == first
 
 
+@pytest.fixture(name="legacy_settings")
+def fixture_legacy_settings(settings, tmp_path):
+    """Settings with an older install's .env in the checkout."""
+    legacy_dir = tmp_path / "checkout"
+    legacy_dir.mkdir()
+    (legacy_dir / ".env").write_text("POSTGRES_PASSWORD=from-older-install\n", encoding="utf-8")
+    return replace(settings, legacy_dir=legacy_dir)
+
+
+def test_env_file_carries_over_the_older_password(legacy_settings):
+    step = EnvFile(legacy_settings)
+    status = step.check()
+    assert status.state is State.CHANGE
+    assert "copy the existing password" in status.detail
+    step.apply()
+    assert read_env_file(legacy_settings.env_file)["POSTGRES_PASSWORD"] == "from-older-install"
+    after = step.check()
+    assert after.state is State.OK
+    assert "can be deleted" in after.detail
+
+
+def test_env_file_prefers_the_state_password_over_the_older_one(legacy_settings):
+    legacy_settings.env_file.write_text("POSTGRES_PASSWORD=current\n", encoding="utf-8")
+    step = EnvFile(legacy_settings)
+    assert step.check().state is State.OK
+    assert read_env_file(legacy_settings.env_file)["POSTGRES_PASSWORD"] == "current"
+
+
+def test_env_file_ignores_legacy_dir_equal_to_state_dir(settings):
+    same = replace(settings, legacy_dir=settings.state_dir)
+    assert "generate" in EnvFile(same).check().detail
+
+
+def test_env_file_creates_a_missing_state_dir(settings, tmp_path):
+    fresh = replace(settings, state_dir=tmp_path / "new" / "state")
+    EnvFile(fresh).apply()
+    assert read_env_file(fresh.env_file)["POSTGRES_PASSWORD"]
+
+
+def test_bridge_script_installs_then_is_up_to_date(settings):
+    step = BridgeScript(settings)
+    assert step.check().state is State.CHANGE
+    step.apply()
+    assert settings.installed_bridge.read_text(encoding="utf-8") == packaged_bridge()
+    assert step.check().state is State.OK
+
+
+def test_bridge_script_replaces_a_different_copy_keeping_a_backup(settings):
+    settings.installed_bridge.write_text("# old bridge\n", encoding="utf-8")
+    step = BridgeScript(settings)
+    assert "update" in step.check().detail
+    step.apply()
+    backup_path = settings.installed_bridge.with_name("bm_bridge.py.bak")
+    assert backup_path.read_text(encoding="utf-8") == "# old bridge\n"
+    assert step.check().state is State.OK
+
+
+def test_packaged_bridge_is_a_standalone_uv_script():
+    assert packaged_bridge().startswith("#!/usr/bin/env -S uv run --quiet --script")
+
+
 def test_read_env_file_ignores_comments_and_quotes(tmp_path: Path):
     path = tmp_path / ".env"
     path.write_text("# comment\n\nKEY='value'\nBROKEN\n", encoding="utf-8")
@@ -123,7 +186,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 @pytest.mark.skipif(os.name != "nt", reason="the golden file uses Windows paths")
 def test_host_render_matches_the_windows_golden_file():
     windows = Settings(
-        root=Path("C:/Users/someone/projects/basic-memory-server"),
+        state_dir=Path("C:/Users/someone/.bm-server"),
         notes_dir=Path("C:/Users/someone/basic-memory"),
         claude_dir=Path("C:/Users/someone/.claude"),
     )

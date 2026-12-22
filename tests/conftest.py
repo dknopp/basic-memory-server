@@ -62,8 +62,12 @@ def machine_responses(
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    """Settings whose files all live under tmp_path."""
-    root = tmp_path / "server"
-    root.mkdir()
-    (root / "bm_bridge.py").write_text("# bridge\n", encoding="utf-8")
-    return Settings(root=root, notes_dir=tmp_path / "notes", claude_dir=tmp_path / "claude")
+    """Settings whose files all live under tmp_path; no older install to carry over."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    return Settings(
+        state_dir=state_dir,
+        notes_dir=tmp_path / "notes",
+        claude_dir=tmp_path / "claude",
+        local_cli_config=tmp_path / "basic-memory-config.json",
+    )

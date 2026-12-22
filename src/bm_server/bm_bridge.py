@@ -11,7 +11,7 @@ container cannot open. This bridge rewrites that path to where compose.yml mount
 the transcripts (read-only), then runs `podman exec -i basic-memory basic-memory ...`
 with the same arguments, passing stdout, stderr and the exit code straight through.
 
-  BM_BIN = "uv run --quiet --script <this folder>/bm_bridge.py"   (bm-server sets it)
+  BM_BIN = "uv run --quiet --script ~/.bm-server/bm_bridge.py"   (bm-server installs it there)
 
 Paths outside the Claude projects folder, and input that is not JSON, pass through
 unchanged. Standard library only.

@@ -90,10 +90,9 @@ def test_bm_bin_fails_on_invalid_settings(settings, with_uv):
     assert BmBinSetting(settings).check().state is State.FAIL
 
 
-def test_bm_bin_fails_without_bridge(settings, with_uv):
-    del with_uv
-    settings.bridge_script.unlink()
-    assert BmBinSetting(settings).check().state is State.FAIL
+def test_bm_bin_points_at_the_installed_bridge(settings):
+    assert settings.bm_bin == f"uv run --quiet --script {settings.installed_bridge.as_posix()}"
+    assert settings.installed_bridge.parent == settings.state_dir
 
 
 def test_bm_bin_value_uses_forward_slashes(settings):

@@ -102,7 +102,7 @@ class SharedFolders:
         machine = find_machine(self.runner)
         if machine is None:
             return Status.fail(NO_MACHINE)
-        folders = [self.settings.notes_dir, self.settings.claude_dir / "projects", self.settings.root]
+        folders = [self.settings.notes_dir, self.settings.claude_dir / "projects", self.settings.state_dir]
         missing = [folder for folder in folders if not machine_sees(self.runner, machine, folder)]
         if missing:
             listed = ", ".join(str(folder) for folder in missing)
