@@ -138,7 +138,7 @@ through the container, as the plugin's hooks will call it.
 - **Don't toggle Podman user-mode networking:** turning it off deleted `/etc/resolv.conf` in the
   machine. `wsl --terminate podman-machine-default` and a restart regenerated it.
 - **Licensing:** this installer runs the published Basic Memory image and never imports
-  `basic_memory`, so it is not bound by Basic Memory's AGPL.
+  `basic_memory`, so its license is a free choice. It uses Basic Memory's own, the AGPL.
 
 ## Development
 
@@ -167,3 +167,7 @@ template changes it, because any change would restart the containers of existing
 | `src/bm_server/mcp_client.py` | minimal streamable-HTTP MCP client (standard library only) |
 | `src/bm_server/bm_bridge.py` | the `BM_BIN` bridge for the plugin hooks (a standalone uv script) |
 | `.claude-plugin/`, `skills/` | the Claude Code plugin |
+
+## License
+
+[GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`), the same as Basic Memory.

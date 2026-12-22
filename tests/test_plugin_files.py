@@ -63,3 +63,9 @@ def test_only_setup_is_kept_from_the_model():
     assert frontmatter("setup")[0].get("disable-model-invocation") == "true"
     assert "disable-model-invocation" not in frontmatter("check")[0]
     assert "disable-model-invocation" not in frontmatter("doctor")[0]
+
+
+def test_license_is_declared_the_same_everywhere():
+    project = tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["license"] == manifest("plugin.json")["license"] == "AGPL-3.0-only"
+    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in (REPOSITORY / "LICENSE").read_text(encoding="utf-8")

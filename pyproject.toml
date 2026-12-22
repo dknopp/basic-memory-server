@@ -3,6 +3,8 @@ name = "basic-memory-server"
 version = "0.2.0"
 description = "Installs and configures Basic Memory as a shared MCP server on Podman with Postgres and pgvector"
 readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = []
 
