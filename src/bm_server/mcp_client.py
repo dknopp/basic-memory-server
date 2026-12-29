@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from importlib.metadata import version
 from typing import Any
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -98,7 +99,7 @@ class McpSession:
             {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "bm-server", "version": "0.1.0"},
+                "clientInfo": {"name": "bm-server", "version": version("basic-memory-server")},
             },
         )
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})

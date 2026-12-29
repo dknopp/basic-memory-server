@@ -1,6 +1,6 @@
 [project]
 name = "basic-memory-server"
-version = "0.2.0"
+version = "0.2.1"
 description = "Installs and configures Basic Memory as a shared MCP server on Podman with Postgres and pgvector"
 readme = "README.md"
 license = "AGPL-3.0-only"
