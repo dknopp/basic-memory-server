@@ -32,8 +32,8 @@ def endpoint_answers(url: str, timeout: float = 3.0) -> bool:
 def _parse_message(text: str) -> dict[str, Any]:
     try:
         message = json.loads(text)
-    except ValueError as error:
-        raise McpError(f"the reply is not JSON-RPC: {text[:200]!r}") from error
+    except ValueError:
+        message = None
     if not isinstance(message, dict):
         raise McpError(f"the reply is not JSON-RPC: {text[:200]!r}")
     return message
@@ -84,8 +84,12 @@ class McpSession:
                 self.session_id = value
         message = parse_response(body, content_type)
         if "error" in message:
-            raise McpError(f"{method}: {message['error'].get('message', message['error'])}")
-        return message.get("result", {})
+            error = message["error"]
+            raise McpError(f"{method}: {error.get('message', error) if isinstance(error, dict) else error}")
+        result = message.get("result")
+        if not isinstance(result, dict):
+            raise McpError(f"{method}: the result is not an object: {result!r}")
+        return result
 
     def initialize(self) -> dict[str, Any]:
         """Open the session."""
@@ -104,7 +108,8 @@ class McpSession:
         """Call a tool; raise McpError if the tool reports an error."""
         result = self.request("tools/call", {"name": name, "arguments": arguments})
         if result.get("isError"):
-            text = " ".join(part.get("text", "") for part in result.get("content", []))
+            parts = result.get("content") or []
+            text = " ".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in parts)
             raise McpError(f"{name}: {text.strip() or 'tool error'}")
         return result
 

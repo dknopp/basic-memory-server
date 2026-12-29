@@ -41,6 +41,26 @@ def test_a_reply_that_is_not_json_rpc_is_an_error(body, content_type):
         parse_response(body, content_type)
 
 
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        ({"error": {"code": -32600, "message": "bad session"}}, "tools/call: bad session"),
+        ({"error": {"code": -32600}}, "-32600"),
+        ({"error": "Unauthorized"}, "tools/call: Unauthorized"),
+        ({"error": None}, "tools/call: None"),
+        ({"result": None}, "None"),
+        ({"result": "ok"}, "ok"),
+        ({}, "None"),
+        ({"result": {"isError": True, "content": None}}, "bm_search: tool error"),
+        ({"result": {"isError": True, "content": ["boom"]}}, "bm_search: .*boom"),
+    ],
+)
+def test_an_error_or_result_of_any_shape_is_reported(monkeypatch, reply, message):
+    monkeypatch.setattr(McpSession, "_post", lambda *_: (json.dumps(reply), "application/json", {}))
+    with pytest.raises(McpError, match=message):
+        McpSession("http://127.0.0.1:9/mcp").call_tool("bm_search", {})
+
+
 class NotHttpHandler(socketserver.StreamRequestHandler):
     """Some other service on the port, which doesn't speak HTTP."""
 
