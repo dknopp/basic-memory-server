@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
 from conftest import GIB, MACHINE_INSPECT, MACHINE_LIST, FakeRunner, machine_entry, machine_responses
 
 from bm_server.machine import Machine, find_machine, machine_sees, remove_reserved_name_file, run_in_machine
 from bm_server.runner import CommandResult
+from bm_server.steps import StepError
 
 FOUR_GIB_IN_MIB = 4096
 
@@ -29,10 +31,6 @@ def test_from_json_macos() -> None:
     assert machine.memory_mib == FOUR_GIB_IN_MIB
     assert not machine.rootful
     assert machine.ssh_user == "core"
-
-
-def test_from_json_without_inspect_assumes_rootless() -> None:
-    assert not Machine.from_json(MACOS_LIST, None).rootful
 
 
 def test_ssh_and_systemctl() -> None:
@@ -59,15 +57,34 @@ def test_find_machine_reads_memory_and_rootful() -> None:
     assert machine.ssh_user == "core"
 
 
-def test_find_machine_survives_bad_inspect_output() -> None:
-    runner = FakeRunner(
-        {MACHINE_LIST: machine_responses(machine_entry())[MACHINE_LIST], MACHINE_INSPECT: CommandResult(0, "not json")}
-    )
-    assert find_machine(runner).name == "m1"
+@pytest.mark.parametrize("empty", ["[]", "null", "", "\n"])
+def test_only_an_empty_list_means_no_machine(empty: str) -> None:
+    assert find_machine(FakeRunner({MACHINE_LIST: CommandResult(0, empty)})) is None
 
 
-def test_find_machine_without_podman() -> None:
-    assert find_machine(FakeRunner()) is None
+@pytest.mark.parametrize("command", [MACHINE_LIST, MACHINE_INSPECT])
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (CommandResult(125, "", "config is corrupt"), "config is corrupt"),
+        (CommandResult(0, "not json"), "not json"),
+        (CommandResult(0, '{"Name": "m1"}'), '{"Name": "m1"}'),
+        (CommandResult(0, "{}"), "{}"),
+        (CommandResult(0, '["m1"]'), '["m1"]'),
+    ],
+)
+def test_an_unreadable_answer_is_reported(command: tuple[str, ...], answer: CommandResult, message: str) -> None:
+    runner = FakeRunner({**machine_responses(machine_entry()), command: answer})
+    with pytest.raises(StepError) as caught:
+        find_machine(runner)
+    assert " ".join(command) in str(caught.value)
+    assert message in str(caught.value)
+
+
+def test_a_machine_inspect_does_not_know_is_an_error() -> None:
+    runner = FakeRunner({**machine_responses(machine_entry()), MACHINE_INSPECT: CommandResult(0, "[]")})
+    with pytest.raises(StepError, match="m1"):
+        find_machine(runner)
 
 
 def test_run_in_machine_uses_a_scratch_folder_that_is_removed() -> None:

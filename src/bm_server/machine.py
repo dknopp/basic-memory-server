@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from bm_server.runner import CommandResult, Runner
+from bm_server.steps import StepError
 
 MIB = 1024 * 1024
 
@@ -28,9 +29,8 @@ class Machine:
     vm_type: str = ""
 
     @classmethod
-    def from_json(cls, listed: dict[str, Any], inspected: dict[str, Any] | None) -> Machine:
-        """Build from a `machine list` entry and, when available, the `machine inspect` entry."""
-        inspected = inspected or {}
+    def from_json(cls, listed: dict[str, Any], inspected: dict[str, Any]) -> Machine:
+        """Build from the machine's `machine list` and `machine inspect` entries."""
         return cls(
             name=listed["Name"],
             running=bool(listed.get("Running")),
@@ -61,23 +61,36 @@ def _pick(machines: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
-def find_machine(runner: Runner) -> Machine | None:
-    """The machine to use: the default one, else the first running one, else the first."""
-    listed = runner.run(["podman", "machine", "list", "--format", "json"])
-    if not listed.ok:
-        return None
+def _read_json_list(runner: Runner, command: list[str]) -> list[dict[str, Any]]:
+    """The JSON list of objects a Podman command prints; StepError, never a guess, if it can't be read."""
+    action = " ".join(command[:3])
+    result = runner.run(command)
+    if not result.ok:
+        raise StepError(f"{action} failed:\n{result.summary()}")
+    unreadable = f"{action} printed something other than a JSON list:\n{result.stdout[:200]}"
     try:
-        chosen = _pick(json.loads(listed.stdout or "[]"))
-    except ValueError:
-        return None
+        entries = json.loads(result.stdout.strip() or "[]")
+    except ValueError as error:
+        raise StepError(unreadable) from error
+    if entries is None:  # how Go prints an empty list
+        return []
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise StepError(unreadable)
+    return entries
+
+
+def find_machine(runner: Runner) -> Machine | None:
+    """The machine to use: the default one, else the first running one, else the first; None if there is none.
+
+    Raises StepError with Podman's own message if Podman can't list or inspect its machines.
+    """
+    chosen = _pick(_read_json_list(runner, ["podman", "machine", "list", "--format", "json"]))
     if chosen is None:
         return None
-    inspected = runner.run(["podman", "machine", "inspect", chosen["Name"]])
-    details = None
-    if inspected.ok:
-        with contextlib.suppress(ValueError, IndexError, TypeError):
-            details = json.loads(inspected.stdout)[0]
-    return Machine.from_json(chosen, details)
+    inspected = _read_json_list(runner, ["podman", "machine", "inspect", chosen["Name"]])
+    if not inspected:
+        raise StepError(f"podman machine inspect printed nothing about {chosen['Name']}")
+    return Machine.from_json(chosen, inspected[0])
 
 
 def remove_reserved_name_file(path: Path) -> None:

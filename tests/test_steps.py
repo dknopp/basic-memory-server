@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import pytest
+
 from bm_server.steps import Mode, State, Status, StepError, StepResult, run_steps
 
 
 class ScriptedStep:
-    """A step whose check() returns the given statuses in turn."""
+    """A step whose check() returns the given statuses in turn, or raises the given exceptions."""
 
-    def __init__(self, name: str, *statuses: Status, error: str | None = None, needs_server: bool = False) -> None:
+    def __init__(
+        self, name: str, *statuses: Status | Exception, error: Exception | None = None, needs_server: bool = False
+    ) -> None:
         self.name = name
         self.statuses = list(statuses)
         self.error = error
@@ -17,13 +21,16 @@ class ScriptedStep:
 
     def check(self) -> Status:
         """Next scripted status; the last one repeats."""
-        return self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        if isinstance(status, Exception):
+            raise status
+        return status
 
     def apply(self) -> None:
         """Record the call, and raise if scripted to."""
         self.applied = True
         if self.error:
-            raise StepError(self.error)
+            raise self.error
 
 
 def run(steps, mode):
@@ -63,10 +70,34 @@ def test_failure_stops_later_steps():
 
 
 def test_apply_error_becomes_failure():
-    step = ScriptedStep("a", Status.change("do it"), error="nope")
+    step = ScriptedStep("a", Status.change("do it"), error=StepError("nope"))
     results = run([step, ScriptedStep("b", Status.ok("x"))], mode=Mode.INSTALL)
     assert results[-1].status == Status.fail("nope")
     assert len(results) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        StepError("no luck"),
+        PermissionError(13, "Permission denied", "compose.yml"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+    ],
+)
+def test_errors_become_failures_wherever_they_happen(error: Exception):
+    change = Status.change("do it")
+    for step in (
+        ScriptedStep("check", error),
+        ScriptedStep("apply", change, error=error),
+        ScriptedStep("check again", change, error),
+    ):
+        [result] = run([step], mode=Mode.INSTALL)
+        assert result == StepResult(step.name, Status.fail(str(error)))
+
+
+def test_a_bug_in_a_step_is_not_hidden():
+    with pytest.raises(KeyError):
+        run([ScriptedStep("a", KeyError("oops"))], mode=Mode.CHECK)
 
 
 def test_change_that_does_not_stick_fails():

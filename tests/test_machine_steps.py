@@ -6,19 +6,37 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import GIB, FakeRunner, machine_entry, machine_responses
+from conftest import GIB, MACHINE_LIST, FakeRunner, machine_entry, machine_responses
 
 from bm_server.config import Settings
+from bm_server.launch_agent import LoginAgent
 from bm_server.machine_steps import MachineMemory, MachineRunning, RestartService, SharedFolders
 from bm_server.platforms import NetworkMode, profile_for
 from bm_server.runner import CommandResult
-from bm_server.steps import State
+from bm_server.steps import Mode, State, run_steps
 
 SSH = ("podman", "machine", "ssh", "m1")
 
 
 def test_machine_missing_fails(settings: Settings) -> None:
     assert MachineRunning(FakeRunner(machine_responses()), settings).check().state is State.FAIL
+
+
+def test_a_podman_failure_is_not_reported_as_a_missing_machine(settings: Settings) -> None:
+    runner = FakeRunner({MACHINE_LIST: CommandResult(125, "", "Error: config is corrupt")})
+    profile = profile_for("darwin")
+    steps = [
+        MachineRunning(runner, settings),
+        MachineMemory(runner, settings),
+        SharedFolders(runner, settings),
+        RestartService(runner, profile),
+        LoginAgent(runner, settings, user_id=501),
+    ]
+    results = run_steps(steps, Mode.DOCTOR, lambda _: None)
+    assert [result.status.state for result in results] == [State.FAIL] * len(steps)
+    for result in results:
+        assert "config is corrupt" in result.status.detail
+        assert "podman machine init" not in result.status.detail
 
 
 def test_stopped_machine_is_started(settings: Settings) -> None:

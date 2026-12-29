@@ -74,14 +74,19 @@ class Step(Protocol):
     name: str
 
     def check(self) -> Status:
-        """Report the current state without changing anything."""
+        """Report the current state without changing anything; raise one of STEP_PROBLEMS if it can't be read."""
 
     def apply(self) -> None:
-        """Make the change check() described; raise StepError if it fails."""
+        """Make the change check() described; raise one of STEP_PROBLEMS if it fails."""
 
 
 class StepError(Exception):
-    """apply() could not make its change; the message is shown to the user."""
+    """A step could not read its state or make its change; the message is shown to the user."""
+
+
+# What a step may run into: its own errors, and files it can't read, write or decode.
+# Anything else is a bug and shows as one.
+STEP_PROBLEMS = (StepError, OSError, UnicodeDecodeError)
 
 
 @dataclass(frozen=True)
@@ -119,14 +124,14 @@ def run_steps(steps: Sequence[Step], mode: Mode, report: Reporter) -> list[StepR
 
 
 def _run_step(step: Step, apply_changes: bool) -> StepResult:
-    status = step.check()
-    if status.state is not State.CHANGE or not apply_changes:
-        return StepResult(step.name, status)
     try:
+        status = step.check()
+        if status.state is not State.CHANGE or not apply_changes:
+            return StepResult(step.name, status)
         step.apply()
-    except StepError as error:
+        after = step.check()
+    except STEP_PROBLEMS as error:
         return StepResult(step.name, Status.fail(str(error)))
-    after = step.check()
     if after.state is State.CHANGE:
         return StepResult(step.name, Status.fail(f"still needs a change after applying it: {after.detail}"))
     return StepResult(step.name, after, changed=True)
