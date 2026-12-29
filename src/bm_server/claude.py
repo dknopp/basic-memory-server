@@ -79,7 +79,7 @@ class McpRegistration:
 
 
 def load_claude_settings(path: Path) -> dict[str, Any]:
-    """Claude Code's settings.json as a dict; empty if the file is missing."""
+    """Claude Code's settings.json as a dict, whose env, if any, is a dict too; empty if the file is missing."""
     if not path.exists():
         return {}
     try:
@@ -88,13 +88,14 @@ def load_claude_settings(path: Path) -> dict[str, Any]:
         raise StepError(f"{path} is not valid JSON ({error}); fix it and run again") from error
     if not isinstance(loaded, dict):
         raise StepError(f"{path} is not a JSON object")
+    if not isinstance(loaded.get("env", {}), dict):
+        raise StepError(f"env in {path} is not a JSON object; fix it and run again")
     return loaded
 
 
 def configured_bm_bin(settings: Settings) -> str | None:
     """The BM_BIN value Claude Code's settings.json currently holds."""
-    env = load_claude_settings(settings.claude_settings_file).get("env", {})
-    value = env.get("BM_BIN") if isinstance(env, dict) else None
+    value = load_claude_settings(settings.claude_settings_file).get("env", {}).get("BM_BIN")
     return value if isinstance(value, str) and value else None
 
 
@@ -126,10 +127,7 @@ class BmBinSetting:
         """Set env.BM_BIN, keeping every other setting."""
         path = self.settings.claude_settings_file
         current = self._load()
-        env = current.setdefault("env", {})
-        if not isinstance(env, dict):
-            raise StepError(f"env in {path} is not a JSON object")
-        env["BM_BIN"] = self.settings.bm_bin
+        current.setdefault("env", {})["BM_BIN"] = self.settings.bm_bin
         path.parent.mkdir(parents=True, exist_ok=True)
         backup(path)
         path.write_text(json.dumps(current, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")

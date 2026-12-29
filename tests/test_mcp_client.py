@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -23,6 +24,40 @@ def test_parse_event_stream_skips_notifications():
 def test_parse_event_stream_without_response():
     with pytest.raises(McpError):
         parse_response("event: ping\n", "text/event-stream")
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        ("<html>hello</html>", "text/html"),
+        ("", "application/json"),
+        ("[1, 2]", "application/json"),
+        ("data: hello\n", "text/event-stream"),
+        ("data: 1\n", "text/event-stream"),
+    ],
+)
+def test_a_reply_that_is_not_json_rpc_is_an_error(body, content_type):
+    with pytest.raises(McpError, match="JSON-RPC"):
+        parse_response(body, content_type)
+
+
+class NotHttpHandler(socketserver.StreamRequestHandler):
+    """Some other service on the port, which doesn't speak HTTP."""
+
+    def handle(self):
+        """Read the request line, then answer in another protocol."""
+        self.rfile.readline()
+        self.wfile.write(b"220 mail.example.com ready\r\n")
+
+
+def test_a_service_that_does_not_speak_http():
+    with socketserver.TCPServer(("127.0.0.1", 0), NotHttpHandler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+        assert not endpoint_answers(url)
+        with pytest.raises(McpError, match="220 mail"):
+            McpSession(url).initialize()
+        server.shutdown()
 
 
 class FakeMcpHandler(BaseHTTPRequestHandler):

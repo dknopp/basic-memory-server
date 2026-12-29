@@ -62,6 +62,13 @@ def test_bridge_failure_fails(settings):
     assert "no such container" in status.detail
 
 
+def test_bridge_with_an_unclosed_quote_fails(settings):
+    set_bm_bin(settings, 'uv "run')
+    status = BridgeAnswers(FakeRunner(), settings).check()
+    assert status.state is State.FAIL
+    assert 'uv "run' in status.detail
+
+
 def test_bridge_without_bm_bin_fails(settings):
     status = BridgeAnswers(FakeRunner(), settings).check()
     assert status.state is State.FAIL

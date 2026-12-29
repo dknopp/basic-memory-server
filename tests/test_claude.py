@@ -90,6 +90,16 @@ def test_bm_bin_fails_on_invalid_settings(settings, with_uv):
     assert BmBinSetting(settings).check().state is State.FAIL
 
 
+@pytest.mark.parametrize("env", [None, ["BM_BIN"], "BM_BIN"])
+def test_bm_bin_fails_when_env_is_not_an_object(settings, with_uv, env):
+    del with_uv
+    settings.claude_dir.mkdir()
+    settings.claude_settings_file.write_text(json.dumps({"env": env}), encoding="utf-8")
+    status = BmBinSetting(settings).check()
+    assert status.state is State.FAIL
+    assert f"env in {settings.claude_settings_file} is not a JSON object" in status.detail
+
+
 def test_bm_bin_points_at_the_installed_bridge(settings):
     assert settings.bm_bin == f"uv run --quiet --script {settings.installed_bridge.as_posix()}"
     assert settings.installed_bridge.parent == settings.state_dir

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -24,17 +25,27 @@ def endpoint_answers(url: str, timeout: float = 3.0) -> bool:
             return True
     except urllib.error.HTTPError:
         return True
-    except (urllib.error.URLError, OSError):
+    except (OSError, http.client.HTTPException):  # unreachable, or not speaking HTTP
         return False
 
 
+def _parse_message(text: str) -> dict[str, Any]:
+    try:
+        message = json.loads(text)
+    except ValueError as error:
+        raise McpError(f"the reply is not JSON-RPC: {text[:200]!r}") from error
+    if not isinstance(message, dict):
+        raise McpError(f"the reply is not JSON-RPC: {text[:200]!r}")
+    return message
+
+
 def parse_response(body: str, content_type: str) -> dict[str, Any]:
-    """Return the JSON-RPC message from a plain JSON or a server-sent-events response."""
+    """Return the JSON-RPC message from a plain JSON or a server-sent-events response; McpError if there is none."""
     if "text/event-stream" not in content_type:
-        return json.loads(body)
+        return _parse_message(body)
     for line in body.splitlines():
         if line.startswith("data:"):
-            message = json.loads(line[len("data:") :].strip())
+            message = _parse_message(line[len("data:") :].strip())
             if "result" in message or "error" in message:
                 return message
     raise McpError("no JSON-RPC response in the event stream")
@@ -58,7 +69,7 @@ class McpSession:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 body = response.read().decode("utf-8", errors="replace")
                 return body, response.headers.get("Content-Type", ""), dict(response.headers)
-        except (urllib.error.URLError, OSError) as error:
+        except (OSError, http.client.HTTPException) as error:
             raise McpError(f"{self.url}: {error}") from error
 
     def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:

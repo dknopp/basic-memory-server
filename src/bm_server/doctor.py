@@ -72,7 +72,11 @@ class BridgeAnswers:
             return Status.fail(str(error))
         if bm_bin is None:
             return Status.fail("BM_BIN is not set, so the plugin's hooks run the local CLI instead")
-        result = self.runner.run([*shlex.split(bm_bin, posix=True), "--version"], timeout=120)
+        try:
+            command = shlex.split(bm_bin, posix=True)
+        except ValueError as error:
+            return Status.fail(f"BM_BIN is not a valid command line ({error}): {bm_bin}")
+        result = self.runner.run([*command, "--version"], timeout=120)
         if result.ok:
             return Status.ok(result.summary(1))
         return Status.fail(f"`{bm_bin} --version` failed:\n{result.summary()}")
